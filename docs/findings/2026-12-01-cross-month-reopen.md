@@ -65,6 +65,31 @@ clear -> cycle 2026-12 open False
 
 Rollback: `POST /api/admin/window {cycle:'2026-11', state:null}`; code: revert PR.
 
+## Production execution — 2026-12-01 ~00:30 PKT (builds 25d4611f → 193f8f84)
+
+```
+before : cycle 2026-12 open False mode auto
+POST /api/admin/window {cycle:'2026-11', state:'open', until:'2026-12-02T18:59:00Z'}
+  -> cycle 2026-11 open True mode override closes 2026-12-02T18:59:00.000Z
+overview under the reopened window: cycle 2026-11 | responses 6 / 24 | links 25 used 6 opened 8
+minted a test token -> cycle 2026-11 | valid at door: True | window closes 2026-12-02T18:59:00Z
+after the hardening redeploy: cycle 2026-11 | open True | mode override | closes 2026-12-02T18:59:00.000Z
+```
+No emails sent; the 18 unused November links simply work again.
+
+## Independent review → fixes applied (second deploy)
+
+1. Opening without an explicit `cycle` could have targeted the NEW calendar month during
+   a reopen (December opened early → next tick mails the roster). Now: `state:'open'`
+   requires `cycle`; close/clear default to the live window's month.
+2. Previous-month `open` without `until` was a silent no-op → now 400.
+3. `sendInvites` takes the window's `cycle` from the caller so a send is pinned to one month.
+4. Peer-feedback tokens (dormant module) mint for the live month too.
+Local checks after fixes: open-without-cycle → 400; prev-month-without-until → 400;
+prev-month-with-until → 200 and window = 2026-11 open; clear-without-cycle → November
+override cleared, December closed. Unit suite 7/7.
+
 ## Not verified / open
 
-- Prod execution results appended below once run.
+- Second stray unused test token for 2026-11 (raw value not kept); expires with the window.
+- Cloud Run TZ (`Asia/Karachi`) assumed for the 27th 09:00 arithmetic; set at deploy time, not re-read today.
