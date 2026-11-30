@@ -7,6 +7,14 @@ export function currentCycle(now = new Date()) {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 }
 
+const shiftCycle = (cycle, months) => {
+  const [y, m] = cycle.split('-').map(Number);
+  const d = new Date(y, m - 1 + months, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+};
+export const prevCycleOf = (cycle) => shiftCycle(cycle, -1);
+export const nextCycleOf = (cycle) => shiftCycle(cycle, 1);
+
 // The survey window opens automatically at 09:00 on the 27th of the month
 // (same day the review-cycle emails go out) and locks 48 hours later.
 export function windowFor(cycle) {
@@ -45,7 +53,15 @@ export function setOverride(cycle, state, until = null) {
 // to open (so the survey is demoable any day of the month); otherwise the
 // automatic schedule decides.
 export function windowState(now = new Date()) {
-  const cycle = currentCycle(now);
+  let cycle = currentCycle(now);
+  // A timed OPEN override on the previous month that hasn't expired keeps
+  // that month live past the calendar boundary (e.g. November reopened until
+  // 2 Dec). Its links, answers and dashboard stay on that month until the
+  // override expires; `until` is validated to end before the next month's
+  // automatic window, so two months can never be open at once. Only TIMED
+  // overrides carry over — an untimed one can't be allowed to linger forever.
+  const prevOv = getOverride(prevCycleOf(cycle), now);
+  if (prevOv && prevOv.state === 'open' && prevOv.until) cycle = prevCycleOf(cycle);
   let { opens, closes } = windowFor(cycle);
   const override = getOverride(cycle, now);
   let open;

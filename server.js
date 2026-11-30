@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db } from './src/db.js';
-import { currentCycle, windowState, windowFor, setOverride, DEMO_MODE } from './src/cycle.js';
+import { currentCycle, windowState, windowFor, setOverride, prevCycleOf, nextCycleOf, DEMO_MODE } from './src/cycle.js';
 import { SLIDERS, BLOCKERS, PROCESSES, MOTIVATIONS, OPEN_TEXT_LABEL, sliderKeys, blockerKeys, processKeys, motivationKeys } from './src/questions.js';
 import { createPeerRouter } from './src/phase2-peer-feedback.js';
 import { sendInvites, mailConfigured, renderInviteEmail, baseUrl, gmailStatus, gmailExchangeCode, gmailDisconnect } from './src/mailer.js';
@@ -366,7 +366,7 @@ app.post('/api/admin/tokens', requireAdmin, (req, res) => {
   if (!Number.isInteger(count) || count < 1 || count > 200) {
     return res.status(400).json({ error: 'Count must be 1-200.' });
   }
-  const cycle = currentCycle();
+  const { cycle } = windowState(); // the live month — may be last month during a cross-boundary reopen
   const insert = db.prepare('INSERT INTO tokens (token_hash, cycle) VALUES (?, ?)');
   const raw = [];
   for (let i = 0; i < count; i++) {
@@ -384,20 +384,39 @@ app.post('/api/admin/window', requireAdmin, (req, res) => {
   if (![null, 'open', 'closed'].includes(state)) {
     return res.status(400).json({ error: "state must be 'open', 'closed', or null (automatic)." });
   }
+  // Which month. Opening REQUIRES an explicit cycle: defaulting to the calendar
+  // month would, during a cross-boundary reopen, open the NEW month a month
+  // early and let the next tick mail the whole roster. Closing/clearing
+  // defaults to the live window's month (the one you can see is open).
+  const nowCycle = currentCycle();
+  const allowed = [nowCycle, prevCycleOf(nowCycle)];
+  if (state === 'open' && !req.body?.cycle) {
+    return res.status(400).json({ error: `Opening needs an explicit cycle (${allowed.join(' or ')}).` });
+  }
+  const cycle = String(req.body?.cycle || windowState().cycle);
+  if (!allowed.includes(cycle)) {
+    return res.status(400).json({ error: `cycle must be ${allowed.join(' or ')}.` });
+  }
+  // Opening last month without an expiry would be silently ignored (only
+  // timed overrides carry across the boundary) — refuse instead of no-op.
+  if (state === 'open' && cycle !== nowCycle && req.body?.until == null) {
+    return res.status(400).json({ error: 'Reopening the previous month requires until.' });
+  }
   // Optional expiry for a timed reopen: { state: 'open', until: '<ISO>' }.
   let until = null;
   if (req.body?.until != null) {
     const t = new Date(req.body.until);
     if (Number.isNaN(t.getTime())) return res.status(400).json({ error: 'until must be an ISO timestamp.' });
     if (t <= new Date()) return res.status(400).json({ error: 'until must be in the future.' });
-    // Overrides are keyed to the current month; past the month boundary the
-    // window would shut anyway while emails still printed the later date.
-    if (currentCycle(t) !== currentCycle()) {
-      return res.status(400).json({ error: 'until must fall within the current month.' });
+    // A reopen must end before the NEXT month's automatic window opens, so two
+    // months can never be live at the same time.
+    const nextOpens = windowFor(nextCycleOf(cycle)).opens;
+    if (t >= nextOpens) {
+      return res.status(400).json({ error: `until must be before the next automatic window (${nextOpens.toISOString()}).` });
     }
     until = t.toISOString();
   }
-  setOverride(currentCycle(), state, until);
+  setOverride(cycle, state, until);
   queueSync('window_overrides');
   res.json({ ok: true, window: windowState() });
 });
@@ -405,7 +424,7 @@ app.post('/api/admin/window', requireAdmin, (req, res) => {
 // ---------- email invites ----------
 
 app.get('/api/admin/recipients', requireAdmin, (req, res) => {
-  const cycle = currentCycle();
+  const { cycle } = windowState(); // the live month — may be last month during a cross-boundary reopen
   const counts = db
     .prepare('SELECT COUNT(*) AS issued, COALESCE(SUM(opened), 0) AS opened, COALESCE(SUM(used), 0) AS used FROM tokens WHERE cycle = ?')
     .get(cycle);
@@ -549,7 +568,7 @@ app.post('/api/admin/email-test', requireAdmin, async (req, res) => {
 });
 
 app.post('/api/admin/email-send', requireAdmin, async (req, res) => {
-  const cycle = currentCycle();
+  const { cycle } = windowState();
   const already = db.prepare('SELECT * FROM email_log WHERE cycle = ?').get(cycle);
   if (already && !req.body?.force) {
     return res.status(409).json({
@@ -632,7 +651,7 @@ async function autoEmailTick({ notice = null } = {}) {
 
     const emails = pendingEmails();
     if (!emails.length) return;
-    const result = await sendInvites(emails, { notice });
+    const result = await sendInvites(emails, { notice, cycle: win.cycle });
     recordSendResults(result.results);
     db.prepare('UPDATE email_log SET sent_count = sent_count + ? WHERE cycle = ?')
       .run(result.sent, win.cycle);
