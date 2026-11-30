@@ -214,11 +214,15 @@ function inviteText(link, closes, notice = null) {
 // Send one invite per address. The token→email pairing lives only inside this
 // loop and is gone when it finishes — deliberately not logged, not stored.
 // Per-email results carry ONLY delivery status (sent/failed), never the token.
-export async function sendInvites(emails, { notice = null } = {}) {
+export async function sendInvites(emails, { notice = null, cycle: forcedCycle = null } = {}) {
   // Mint for the LIVE month (windowState), not the calendar month: during a
   // cross-boundary reopen the two differ, and a token minted for the wrong one
-  // would be rejected at the door.
-  const { cycle, closes } = windowState();
+  // would be rejected at the door. Callers that already hold the window pass
+  // its cycle so the whole send is pinned to one month even if the window
+  // expires mid-loop.
+  const win = windowState();
+  const cycle = forcedCycle || win.cycle;
+  const closes = win.closes;
   const failed = [];
   const results = [];
   let sent = 0;

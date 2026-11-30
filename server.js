@@ -384,12 +384,23 @@ app.post('/api/admin/window', requireAdmin, (req, res) => {
   if (![null, 'open', 'closed'].includes(state)) {
     return res.status(400).json({ error: "state must be 'open', 'closed', or null (automatic)." });
   }
-  // Which month: the current one by default. The previous month is allowed so
-  // a just-closed window can be reopened across the calendar boundary.
+  // Which month. Opening REQUIRES an explicit cycle: defaulting to the calendar
+  // month would, during a cross-boundary reopen, open the NEW month a month
+  // early and let the next tick mail the whole roster. Closing/clearing
+  // defaults to the live window's month (the one you can see is open).
   const nowCycle = currentCycle();
-  const cycle = String(req.body?.cycle || nowCycle);
-  if (![nowCycle, prevCycleOf(nowCycle)].includes(cycle)) {
-    return res.status(400).json({ error: `cycle must be ${nowCycle} or ${prevCycleOf(nowCycle)}.` });
+  const allowed = [nowCycle, prevCycleOf(nowCycle)];
+  if (state === 'open' && !req.body?.cycle) {
+    return res.status(400).json({ error: `Opening needs an explicit cycle (${allowed.join(' or ')}).` });
+  }
+  const cycle = String(req.body?.cycle || windowState().cycle);
+  if (!allowed.includes(cycle)) {
+    return res.status(400).json({ error: `cycle must be ${allowed.join(' or ')}.` });
+  }
+  // Opening last month without an expiry would be silently ignored (only
+  // timed overrides carry across the boundary) — refuse instead of no-op.
+  if (state === 'open' && cycle !== nowCycle && req.body?.until == null) {
+    return res.status(400).json({ error: 'Reopening the previous month requires until.' });
   }
   // Optional expiry for a timed reopen: { state: 'open', until: '<ISO>' }.
   let until = null;
@@ -640,7 +651,7 @@ async function autoEmailTick({ notice = null } = {}) {
 
     const emails = pendingEmails();
     if (!emails.length) return;
-    const result = await sendInvites(emails, { notice });
+    const result = await sendInvites(emails, { notice, cycle: win.cycle });
     recordSendResults(result.results);
     db.prepare('UPDATE email_log SET sent_count = sent_count + ? WHERE cycle = ?')
       .run(result.sent, win.cycle);

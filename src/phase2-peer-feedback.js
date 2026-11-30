@@ -135,7 +135,7 @@ export function createPeerRouter({ requireAdmin }) {
     if (!Number.isInteger(count) || count < 1 || count > 200) {
       return res.status(400).json({ error: 'Count must be 1-200.' });
     }
-    const cycle = currentCycle();
+    const { cycle } = windowState(); // live month — matches what /state and /submit check against
     const insert = db.prepare('INSERT INTO peer_tokens (token_hash, cycle) VALUES (?, ?)');
     const raw = [];
     for (let i = 0; i < count; i++) {
