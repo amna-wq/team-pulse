@@ -1,7 +1,7 @@
 import nodemailer from 'nodemailer';
 import crypto from 'node:crypto';
 import { db } from './db.js';
-import { currentCycle, windowState } from './cycle.js';
+import { windowState } from './cycle.js';
 import {
   googleAvailable, googleConnected, getSetting,
   accessToken as googleAccessToken, exchangeCode, disconnect,
@@ -215,8 +215,10 @@ function inviteText(link, closes, notice = null) {
 // loop and is gone when it finishes — deliberately not logged, not stored.
 // Per-email results carry ONLY delivery status (sent/failed), never the token.
 export async function sendInvites(emails, { notice = null } = {}) {
-  const cycle = currentCycle();
-  const { closes } = windowState();
+  // Mint for the LIVE month (windowState), not the calendar month: during a
+  // cross-boundary reopen the two differ, and a token minted for the wrong one
+  // would be rejected at the door.
+  const { cycle, closes } = windowState();
   const failed = [];
   const results = [];
   let sent = 0;
