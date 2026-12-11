@@ -42,7 +42,32 @@ hand-built report of 2026-12-11. Test path: send to amna@ only until approved.
 
 ## Verification
 
-(see "Verification results" below — filled as each step completes)
+Local (Mac Chrome via CHROMIUM_PATH, local demo DB):
+```
+pdf bytes: 449246 | starts with %PDF: true | took 3827 ms | pages: 21 | cover ok: True
+MIME: multipart/mixed + alternative | To: b@x, c@x | attachment r.pdf | bytes roundtrip: True | html part ok
+node --check: server.js src/report.js src/mailer.js src/sheets.js src/aggregates.js src/db.js — clean
+```
+Build `6e30117f` (Chromium in image) SUCCESS; deployed with `--memory 1Gi`, `REPORT_EMAILS=amna@k-brands.com`.
+
+Production acceptance (2026-12-11 21:55 PKT):
+```
+1) POST /api/admin/report/send-test {to: amna@} -> {"ok":true,"to":"amna@k-brands.com","cycle":"2026-11","bytes":327295}
+2) POST /api/cron/report (secret)            -> {"ok":true,"sent":"2026-11","to":1}     <- scheduled path, amna only
+3) POST /api/cron/report again               -> {"ok":true,"skipped":"nothing due"}      <- idempotent
+4) GET  /api/admin/report.pdf                -> HTTP 200 | 327877 bytes | application/pdf | 20 pages
+5) Sheet: report_log tab auto-created; row ["2026-11","2026-12-11T16:54:56.917Z","amna@k-brands.com"]
+```
+Cloud Scheduler `team-pulse-report`: `30 9 * * *` Asia/Karachi, ENABLED, next run 2026-12-12 04:30Z.
+
+## Not verified / open
+
+- Delivery into the inbox (Gmail Sent folder is the audit source); Amna to confirm the two
+  test emails and the PDF rendering in a mail client.
+- `REPORT_EMAILS` still amna-only; switching to the three recipients is a one-line env
+  change. November (2026-11) is already claimed with amna as sole recipient — Khalid and
+  Hira would need a manual send-test for November; December onwards is automatic.
+- Chromium memory headroom on Cloud Run observed only for a 20-page report.
 
 ## Rollback
 
