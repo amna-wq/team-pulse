@@ -24,7 +24,22 @@ const mirrorEnabled = () => !DEMO_MODE;
 // storage avoided that; the sheet trades it for durability + visibility.
 
 const SPREADSHEET_NAME = 'Team Pulse Data';
-export const MIRRORED_TABLES = ['responses', 'tokens', 'summaries', 'recipients', 'email_log', 'window_overrides'];
+export const MIRRORED_TABLES = ['responses', 'tokens', 'summaries', 'recipients', 'email_log', 'window_overrides', 'report_log'];
+
+// The spreadsheet was created with the tabs of its day; tables added since
+// need their tab created, or every write to them fails. Checked once per boot.
+let tabsChecked = false;
+async function ensureTabs(id) {
+  if (tabsChecked) return;
+  const meta = await spreadsheetMeta(id);
+  const have = new Set(meta.sheets.map((s) => s.properties.title));
+  const missing = MIRRORED_TABLES.filter((t) => !have.has(t));
+  if (missing.length) {
+    await batch(id, missing.map((title) => ({ addSheet: { properties: { title } } })));
+    console.log(`[sheets] created missing tab(s): ${missing.join(', ')}`);
+  }
+  tabsChecked = true;
+}
 
 async function gapi(url, { method = 'GET', body } = {}) {
   const token = await accessToken();
@@ -41,7 +56,7 @@ async function gapi(url, { method = 'GET', body } = {}) {
 export async function ensureSpreadsheet() {
   if (!googleConnected()) return null;
   let id = getSetting('sheet_id');
-  if (id) return id;
+  if (id) { await ensureTabs(id); return id; }
   const q = encodeURIComponent(`name='${SPREADSHEET_NAME}' and trashed=false`);
   const found = await gapi(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id)`);
   if (found.files?.length) {
@@ -57,6 +72,7 @@ export async function ensureSpreadsheet() {
     id = created.spreadsheetId;
   }
   setSetting('sheet_id', id);
+  await ensureTabs(id);
   return id;
 }
 

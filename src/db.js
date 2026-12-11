@@ -88,6 +88,14 @@ db.exec(`
     email TEXT NOT NULL UNIQUE
   );
 
+  -- One row per cycle once the monthly PDF report has been emailed to
+  -- management (stops double-sending; cleared by a reopen).
+  CREATE TABLE IF NOT EXISTS report_log (
+    cycle TEXT PRIMARY KEY,
+    sent_at TEXT NOT NULL,
+    recipients TEXT NOT NULL
+  );
+
   -- One row per cycle once invites have gone out (stops double-sending).
   CREATE TABLE IF NOT EXISTS email_log (
     cycle TEXT PRIMARY KEY,

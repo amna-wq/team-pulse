@@ -33,28 +33,49 @@ export const gmailDisconnect = disconnect;
 
 const b64url = (s) => Buffer.from(s).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
-function buildMime({ from, to, subject, text, html }) {
-  const boundary = 'tp-' + crypto.randomBytes(8).toString('hex');
-  return [
-    `From: ${from}`,
-    `To: ${to}`,
-    `Subject: =?UTF-8?B?${Buffer.from(subject).toString('base64')}?=`,
-    'MIME-Version: 1.0',
-    `Content-Type: multipart/alternative; boundary="${boundary}"`,
+// Raw RFC 2822 message for the Gmail API. Text + HTML alternatives; with
+// attachments ([{ filename, content: Buffer, contentType }]) the alternative
+// part is wrapped in multipart/mixed.
+export function buildMime({ from, to, subject, text, html, attachments = [] }) {
+  const alt = 'tp-' + crypto.randomBytes(8).toString('hex');
+  const toLine = Array.isArray(to) ? to.join(', ') : to;
+  const altPart = [
+    `Content-Type: multipart/alternative; boundary="${alt}"`,
     '',
-    `--${boundary}`,
+    `--${alt}`,
     'Content-Type: text/plain; charset="UTF-8"',
     'Content-Transfer-Encoding: base64',
     '',
     Buffer.from(text).toString('base64'),
-    `--${boundary}`,
+    `--${alt}`,
     'Content-Type: text/html; charset="UTF-8"',
     'Content-Transfer-Encoding: base64',
     '',
     Buffer.from(html).toString('base64'),
-    `--${boundary}--`,
-    '',
-  ].join('\r\n');
+    `--${alt}--`,
+  ];
+  const head = [
+    `From: ${from}`,
+    `To: ${toLine}`,
+    `Subject: =?UTF-8?B?${Buffer.from(subject).toString('base64')}?=`,
+    'MIME-Version: 1.0',
+  ];
+  if (!attachments.length) return [...head, ...altPart, ''].join('\r\n');
+  const mixed = 'tpm-' + crypto.randomBytes(8).toString('hex');
+  const lines = [...head, `Content-Type: multipart/mixed; boundary="${mixed}"`, '', `--${mixed}`, ...altPart];
+  for (const a of attachments) {
+    const name = String(a.filename || 'attachment').replace(/"/g, '');
+    lines.push(
+      `--${mixed}`,
+      `Content-Type: ${a.contentType || 'application/octet-stream'}; name="${name}"`,
+      `Content-Disposition: attachment; filename="${name}"`,
+      'Content-Transfer-Encoding: base64',
+      '',
+      Buffer.from(a.content).toString('base64').replace(/(.{76})/g, '$1\r\n'),
+    );
+  }
+  lines.push(`--${mixed}--`, '');
+  return lines.join('\r\n');
 }
 
 async function gmailSend(msg) {
@@ -95,9 +116,45 @@ function fromAddress() {
 async function deliver(msg) {
   if (gmailStatus().connected) return gmailSend(msg);
   if (smtpConfigured()) {
-    return getTransporter().sendMail({ from: msg.from, to: msg.to, subject: msg.subject, html: msg.html, text: msg.text });
+    return getTransporter().sendMail({
+      from: msg.from, to: msg.to, subject: msg.subject, html: msg.html, text: msg.text,
+      attachments: (msg.attachments || []).map((a) => ({ filename: a.filename, content: a.content, contentType: a.contentType })),
+    });
   }
   throw new Error('Email is not connected yet. Click "Connect Gmail" on the dashboard (or set SMTP_* in .env).');
+}
+
+// The monthly management report: short summary in the body, the full PDF
+// attached. Goes to management only — never to the roster.
+export async function sendReport({ to, cycle, pdf, stats, test = false }) {
+  const [y, m] = cycle.split('-').map(Number);
+  const month = new Date(y, m - 1, 1).toLocaleString('en-US', { month: 'long', year: 'numeric' });
+  const subject = `📊 Team Pulse — ${month} report${test ? ' (test)' : ''}`;
+  const part = stats && stats.invited ? Math.round((100 * stats.responses) / stats.invited) : null;
+  const filename = `Team Pulse Report — ${month}.pdf`;
+  const html = `<!doctype html><html><body style="margin:0;background:#f4f8fd;padding:24px;font-family:-apple-system,'Helvetica Neue',Arial,sans-serif;color:#111827;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">
+    <table role="presentation" width="560" cellpadding="0" cellspacing="0" style="max-width:560px;width:100%;">
+      <tr><td style="background:#10141f;border-bottom:3px solid #dc2626;border-radius:10px;padding:18px 22px;">
+        <div style="color:#9ca3af;font-size:11px;letter-spacing:.12em;text-transform:uppercase;">K-Brands · Team Pulse</div>
+        <div style="color:#fff;font-size:22px;font-weight:700;margin-top:4px;">${month} — the team's monthly read</div>
+      </td></tr>
+      <tr><td style="padding:18px 4px 0;font-size:15px;line-height:1.6;color:#374151;">
+        ${test ? '<p style="margin:0 0 10px;padding:8px 12px;background:#fff4e5;border:1px solid #f3c76b;border-radius:8px;color:#7a4f00;font-size:13px;"><b>Test send.</b> The scheduled report goes out automatically after each month closes.</p>' : ''}
+        <p style="margin:0 0 10px;">The ${month} pulse has closed. The full report is attached as a PDF — every month to date, with scores, trends, what blocks the team, what motivates them, and every comment in full.</p>
+        ${stats ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:12px 0;"><tr>
+          <td style="padding:10px 16px;border:1px solid #e5e7eb;border-top:3px solid #2563eb;border-radius:8px;text-align:center;"><div style="font-size:22px;font-weight:700;">${stats.responses}</div><div style="font-size:11px;color:#6b7280;text-transform:uppercase;letter-spacing:.06em;">responses</div></td><td width="10"></td>
+          <td style="padding:10px 16px;border:1px solid #e5e7eb;border-top:3px solid #d97706;border-radius:8px;text-align:center;"><div style="font-size:22px;font-weight:700;">${part == null ? '—' : part + '%'}</div><div style="font-size:11px;color:#6b7280;text-transform:uppercase;letter-spacing:.06em;">of the team</div></td><td width="10"></td>
+          <td style="padding:10px 16px;border:1px solid #e5e7eb;border-top:3px solid #16a34a;border-radius:8px;text-align:center;"><div style="font-size:22px;font-weight:700;">${stats.comments}</div><div style="font-size:11px;color:#6b7280;text-transform:uppercase;letter-spacing:.06em;">comments</div></td>
+        </tr></table>` : ''}
+        <p style="margin:0;font-size:13px;color:#6b7280;">Management only — the last pages hold the private-concerns box. Anonymous by design: nothing in it can be traced to a person.</p>
+      </td></tr>
+    </table></td></tr></table></body></html>`;
+  const text = `Team Pulse — ${month} report${test ? ' (test)' : ''}\n\nThe ${month} pulse has closed. The full report is attached as a PDF.\n${stats ? `Responses: ${stats.responses}${part == null ? '' : ` (${part}% of the team)`} · Comments: ${stats.comments}\n` : ''}\nManagement only — the last pages hold the private-concerns box.`;
+  await deliver({
+    from: fromAddress(), to: Array.isArray(to) ? to : [to], subject, html, text,
+    attachments: [{ filename, content: pdf, contentType: 'application/pdf' }],
+  });
 }
 
 export function baseUrl() {

@@ -10,6 +10,10 @@ import { sendInvites, mailConfigured, renderInviteEmail, baseUrl, gmailStatus, g
 import { fetchTeamEmails, teamSource, sageConfigured } from './src/team.js';
 import { queueSync as queueSheetSync, syncAll, flush, restoreFromSheet, ensureSpreadsheet, sheetUrl, MIRRORED_TABLES } from './src/sheets.js';
 import { queueLocalExport, writeLocalExport, dashboardHtml, EXPORT_DIR } from './src/localexport.js';
+import { shuffle, cycleAggregates } from './src/aggregates.js';
+import { renderReportPdf } from './src/report.js';
+import { sendReport } from './src/mailer.js';
+import { monthStats } from './src/monthly.js';
 
 // Every write goes to both homes: the Google Sheet (shareable, durable) and
 // the folder on this Mac (works with or without Google connected).
@@ -98,48 +102,8 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-// Fisher-Yates. Comments are shuffled on every read so their display order
-// never reflects submission order.
-function shuffle(arr) {
-  const a = arr.slice();
-  for (let i = a.length - 1; i > 0; i--) {
-    const j = crypto.randomInt(i + 1);
-    [a[i], a[j]] = [a[j], a[i]];
-  }
-  return a;
-}
-
-function cycleAggregates(cycle) {
-  const rows = db.prepare('SELECT * FROM responses WHERE cycle = ?').all(cycle);
-  const count = rows.length;
-  const averages = {};
-  for (const k of sliderKeys) {
-    averages[k] = count ? rows.reduce((s, r) => s + r[k], 0) / count : null;
-  }
-  const blockers = Object.fromEntries(blockerKeys.map((k) => [k, 0]));
-  const processes = Object.fromEntries(processKeys.map((k) => [k, 0]));
-  const motivations = Object.fromEntries(motivationKeys.map((k) => [k, 0]));
-  for (const r of rows) {
-    if (r.blocker in blockers) blockers[r.blocker]++;
-    if (r.process_improvement in processes) processes[r.process_improvement]++;
-    if (r.motivation in motivations) motivations[r.motivation]++;
-  }
-  const blockerOthers = rows.map((r) => r.blocker_other).filter((t) => t && t.trim());
-  const processOthers = rows.map((r) => r.process_other).filter((t) => t && t.trim());
-  const motivationNotes = rows
-    .filter((r) => r.motivation_why && r.motivation_why.trim())
-    .map((r) => ({ m: r.motivation, text: r.motivation_why }));
-  const comments = rows.map((r) => r.open_text).filter((t) => t && t.trim());
-  const concerns = rows
-    .filter((r) => r.concern && r.concern.trim())
-    .map((r) => ({ text: r.concern, urgent: !!r.concern_urgent }));
-  const upward = {
-    start: rows.map((r) => r.upward_start).filter((t) => t && t.trim()),
-    stop: rows.map((r) => r.upward_stop).filter((t) => t && t.trim()),
-    continue: rows.map((r) => r.upward_continue).filter((t) => t && t.trim()),
-  };
-  return { count, averages, blockers, processes, motivations, motivationNotes, blockerOthers, processOthers, comments, concerns, upward };
-}
+// shuffle() and cycleAggregates() live in src/aggregates.js — shared with the
+// monthly PDF report so both read the data the same way.
 
 // ---------- public API ----------
 
@@ -418,6 +382,12 @@ app.post('/api/admin/window', requireAdmin, (req, res) => {
   }
   setOverride(cycle, state, until);
   queueSync('window_overrides');
+  // A reopen means the month's story isn't finished: let the report go out
+  // again once this new close passes.
+  if (state === 'open') {
+    db.prepare('DELETE FROM report_log WHERE cycle = ?').run(cycle);
+    queueSync('report_log');
+  }
   res.json({ ok: true, window: windowState() });
 });
 
@@ -668,6 +638,7 @@ async function autoEmailTick({ notice = null } = {}) {
 if (!process.env.CRON_SECRET) {
   setInterval(() => autoEmailTick().catch((e) => console.error('[auto-email]', e.message)), 10 * 60 * 1000);
   setTimeout(() => autoEmailTick().catch((e) => console.error('[auto-email]', e.message)), 5000);
+  setInterval(() => reportTick().catch((e) => console.error('[report]', e.message)), 60 * 60 * 1000);
 }
 
 // Keep the roster current without anyone pressing a button: refresh it on
@@ -698,6 +669,113 @@ app.post('/api/cron/tick', async (req, res) => {
   await rosterRefresh();
   await autoEmailTick();
   res.json({ ok: true, ranAt: new Date().toISOString() });
+});
+
+// ---------- monthly PDF report ----------
+// Once a month's window has closed, the full report (every month to date,
+// charts, comments, private-concerns appendix) is emailed as a PDF to
+// REPORT_EMAILS. One report per month per close: a reopen clears the log
+// entry (see the window endpoint) so the finished story goes out again.
+const REPORT_EMAILS = (process.env.REPORT_EMAILS || '')
+  .split(',').map((e) => e.trim().toLowerCase()).filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e));
+
+function cronAuthorized(req) {
+  const secret = process.env.CRON_SECRET;
+  if (!secret) return false;
+  const given = String(req.get('X-Cron-Secret') || '');
+  return given.length === secret.length && crypto.timingSafeEqual(Buffer.from(given), Buffer.from(secret));
+}
+
+// When a month's window is really over: the later of the automatic close and
+// a timed reopen's expiry. An untimed open override means "not over yet".
+function effectiveClose(cycle) {
+  const { closes } = windowFor(cycle);
+  const row = db.prepare('SELECT state, until FROM window_overrides WHERE cycle = ?').get(cycle);
+  if (row && row.state === 'open') {
+    if (!row.until) return null;
+    const u = new Date(row.until);
+    if (!Number.isNaN(u.getTime()) && u > closes) return u;
+  }
+  return closes;
+}
+
+function latestCycleWithResponses() {
+  return db.prepare('SELECT cycle FROM responses ORDER BY cycle DESC LIMIT 1').get()?.cycle || windowState().cycle;
+}
+
+let reportBusy = false;
+async function reportTick(now = new Date()) {
+  if (reportBusy) return { skipped: 'busy' };
+  if (DEMO_MODE || !REPORT_EMAILS.length || !mailConfigured()) return { skipped: 'disabled' };
+  reportBusy = true;
+  try {
+    const cur = currentCycle(now);
+    for (const cycle of [prevCycleOf(cur), cur]) {
+      const close = effectiveClose(cycle);
+      if (!close || now < close) continue;
+      if (db.prepare('SELECT 1 FROM report_log WHERE cycle = ?').get(cycle)) continue;
+      if (!db.prepare('SELECT COUNT(*) AS n FROM responses WHERE cycle = ?').get(cycle).n) continue;
+      // Claim first and make it durable, then send. If the send fails the
+      // claim is released for the next tick; if the process dies mid-send the
+      // claim stays — a missed report is recoverable by hand, a duplicate
+      // to three inboxes is not.
+      db.prepare('INSERT INTO report_log (cycle, sent_at, recipients) VALUES (?, ?, ?)')
+        .run(cycle, now.toISOString(), REPORT_EMAILS.join(','));
+      queueSync('report_log');
+      await flush();
+      try {
+        const pdf = await renderReportPdf({ minResponses: MIN_RESPONSES_TO_SHOW });
+        await sendReport({ to: REPORT_EMAILS, cycle, pdf, stats: monthStats(cycle) });
+        console.log(`[report] ${cycle}: sent to ${REPORT_EMAILS.length} recipient(s), ${pdf.length} bytes`);
+        return { sent: cycle, to: REPORT_EMAILS.length };
+      } catch (e) {
+        db.prepare('DELETE FROM report_log WHERE cycle = ?').run(cycle);
+        queueSync('report_log');
+        throw e;
+      }
+    }
+    return { skipped: 'nothing due' };
+  } finally {
+    reportBusy = false;
+  }
+}
+
+app.post('/api/cron/report', async (req, res) => {
+  if (!process.env.CRON_SECRET) return res.status(404).json({ error: 'Cron endpoint is disabled (CRON_SECRET unset).' });
+  if (!cronAuthorized(req)) return res.status(401).json({ error: 'Bad cron secret.' });
+  try {
+    const r = await reportTick();
+    res.json({ ok: true, ranAt: new Date().toISOString(), ...r });
+  } catch (e) {
+    console.error('[report]', e.message);
+    res.status(400).json({ error: e.message });
+  }
+});
+
+// Admin: send the current report to one address right now (nothing is logged,
+// the scheduled send is unaffected). This is the test path.
+app.post('/api/admin/report/send-test', requireAdmin, async (req, res) => {
+  const to = String(req.body?.to || REPORT_EMAILS[0] || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) return res.status(400).json({ error: 'Enter a valid email.' });
+  if (!mailConfigured()) return res.status(400).json({ error: 'Email is not connected.' });
+  try {
+    const cycle = latestCycleWithResponses();
+    const pdf = await renderReportPdf({ minResponses: MIN_RESPONSES_TO_SHOW });
+    await sendReport({ to: [to], cycle, pdf, stats: monthStats(cycle), test: true });
+    res.json({ ok: true, to, cycle, bytes: pdf.length });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+// Admin: the same PDF, straight to the browser.
+app.get('/api/admin/report.pdf', requireAdmin, async (req, res) => {
+  try {
+    const pdf = await renderReportPdf({ minResponses: MIN_RESPONSES_TO_SHOW });
+    res.type('application/pdf').setHeader('Content-Disposition', 'inline; filename="team-pulse-report.pdf"').send(pdf);
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
 });
 
 // Phase 2 — peer feedback module, gated behind MANAGEMENT_SPONSORED.
