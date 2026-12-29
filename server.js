@@ -750,18 +750,24 @@ app.post('/api/cron/report', async (req, res) => {
   }
 });
 
-// Admin: send the current report to one address right now (nothing is logged,
-// the scheduled send is unaffected). This is the test path.
+// Admin: send a month's report to one or more addresses right now (nothing is
+// logged, the scheduled send is unaffected). `to` is one address or a list /
+// comma-separated string; defaults to REPORT_EMAILS. `cycle` defaults to the
+// latest month with responses. `test` defaults to true (subject tagged, banner
+// shown); pass test:false for a real send, e.g. to back-fill a month to a
+// recipient who was added after it already went out.
 app.post('/api/admin/report/send-test', requireAdmin, async (req, res) => {
-  const to = String(req.body?.to || REPORT_EMAILS[0] || '').trim().toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) return res.status(400).json({ error: 'Enter a valid email.' });
+  const raw = req.body?.to != null ? req.body.to : REPORT_EMAILS;
+  const to = (Array.isArray(raw) ? raw : String(raw).split(',')).map((s) => String(s).trim().toLowerCase()).filter(Boolean);
+  if (!to.length || to.some((a) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(a))) return res.status(400).json({ error: 'Enter valid email(s).' });
   if (!mailConfigured()) return res.status(400).json({ error: 'Email is not connected.' });
   const cycle = req.body?.cycle ? String(req.body.cycle) : latestCycleWithResponses();
   if (!validCycle(cycle)) return res.status(400).json({ error: 'cycle must look like 2026-11.' });
+  const test = req.body?.test !== false;
   try {
     const pdf = await renderReportPdf({ cycle, minResponses: MIN_RESPONSES_TO_SHOW });
-    await sendReport({ to: [to], cycle, pdf, headline: monthHeadline(cycle, MIN_RESPONSES_TO_SHOW), test: true });
-    res.json({ ok: true, to, cycle, bytes: pdf.length });
+    await sendReport({ to, cycle, pdf, headline: monthHeadline(cycle, MIN_RESPONSES_TO_SHOW), test });
+    res.json({ ok: true, to, cycle, test, bytes: pdf.length });
   } catch (e) {
     res.status(400).json({ error: e.message });
   }
