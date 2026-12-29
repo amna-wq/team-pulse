@@ -117,6 +117,32 @@ Production acceptance, revision 2 (2026-12-11 22:15 PKT, build `4838a740`, revis
 ```
 Page 4 held one spilled private concern; quote density tightened afterwards (see below).
 
+## Shipped (2026-12-30)
+
+- Committed on `feat/monthly-pdf-report` (`73356f3` single-month report, `97d344c`
+  resend endpoint) and opened **PR #4** on `amna-wq/team-pulse` (base `master`).
+  Two subagent diff reviews, one per commit, both "OK to open PR"; the one P2 nit
+  (malformed `to` array returning 500) is fixed in `97d344c`.
+- Prod `REPORT_EMAILS` switched from amna-only to
+  `hira@,khalid@,amna@` (revision `be-your-best-00026`). January 2026 onward goes
+  to all three automatically.
+- **Back-fill.** The Sheet `report_log` showed Nov sent 2026-12-11 and Dec sent
+  2026-12-29T04:30Z (09:30 PKT), both to amna only. December auto-sent hours
+  before the recipient switch. Added an optional `test` flag + multi-recipient
+  `to` to `POST /api/admin/report/send-test` so a month can be re-sent as a real
+  (untagged) report. Deployed (`be-your-best-00027-dkg`) and sent Nov + Dec to
+  Khalid + Hira:
+  ```
+  send-test {to:[khalid,hira], cycle:2026-11, test:false} -> ok, 104905 bytes
+  send-test {to:[khalid,hira], cycle:2026-12, test:false} -> ok, 96357 bytes
+  ```
+  Dec data: 7 responses (above the 5 floor); Nov: 10. `report_log` not rewritten
+  (send-test does not log); the two months remain recorded there as first sent to
+  amna, which is accurate.
+- Note: prod `00027` was built from `9f57240` (pre-amend); the `String()` hardening
+  in `97d344c` lands on the next deploy (PR merge). Functionally identical for all
+  real callers.
+
 ## Rollback
 
 Scheduler: `gcloud scheduler jobs pause team-pulse-report`. Code: revert PR; the
