@@ -125,32 +125,49 @@ async function deliver(msg) {
 }
 
 // The monthly management report: short summary in the body, the full PDF
-// attached. Goes to management only — never to the roster.
-export async function sendReport({ to, cycle, pdf, stats, test = false }) {
+// attached. Goes to management only, never to the roster.
+// Minimal, table-based (email clients), plain punctuation: no long dashes.
+export async function sendReport({ to, cycle, pdf, headline = null, test = false }) {
   const [y, m] = cycle.split('-').map(Number);
   const month = new Date(y, m - 1, 1).toLocaleString('en-US', { month: 'long', year: 'numeric' });
-  const subject = `📊 Team Pulse — ${month} report${test ? ' (test)' : ''}`;
-  const part = stats && stats.invited ? Math.round((100 * stats.responses) / stats.invited) : null;
-  const filename = `Team Pulse Report — ${month}.pdf`;
-  const html = `<!doctype html><html><body style="margin:0;background:#f4f8fd;padding:24px;font-family:-apple-system,'Helvetica Neue',Arial,sans-serif;color:#111827;">
-    <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">
-    <table role="presentation" width="560" cellpadding="0" cellspacing="0" style="max-width:560px;width:100%;">
-      <tr><td style="background:#10141f;border-bottom:3px solid #dc2626;border-radius:10px;padding:18px 22px;">
-        <div style="color:#9ca3af;font-size:11px;letter-spacing:.12em;text-transform:uppercase;">K-Brands · Team Pulse</div>
-        <div style="color:#fff;font-size:22px;font-weight:700;margin-top:4px;">${month} — the team's monthly read</div>
-      </td></tr>
-      <tr><td style="padding:18px 4px 0;font-size:15px;line-height:1.6;color:#374151;">
-        ${test ? '<p style="margin:0 0 10px;padding:8px 12px;background:#fff4e5;border:1px solid #f3c76b;border-radius:8px;color:#7a4f00;font-size:13px;"><b>Test send.</b> The scheduled report goes out automatically after each month closes.</p>' : ''}
-        <p style="margin:0 0 10px;">The ${month} pulse has closed. The full report is attached as a PDF — every month to date, with scores, trends, what blocks the team, what motivates them, and every comment in full.</p>
-        ${stats ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:12px 0;"><tr>
-          <td style="padding:10px 16px;border:1px solid #e5e7eb;border-top:3px solid #2563eb;border-radius:8px;text-align:center;"><div style="font-size:22px;font-weight:700;">${stats.responses}</div><div style="font-size:11px;color:#6b7280;text-transform:uppercase;letter-spacing:.06em;">responses</div></td><td width="10"></td>
-          <td style="padding:10px 16px;border:1px solid #e5e7eb;border-top:3px solid #d97706;border-radius:8px;text-align:center;"><div style="font-size:22px;font-weight:700;">${part == null ? '—' : part + '%'}</div><div style="font-size:11px;color:#6b7280;text-transform:uppercase;letter-spacing:.06em;">of the team</div></td><td width="10"></td>
-          <td style="padding:10px 16px;border:1px solid #e5e7eb;border-top:3px solid #16a34a;border-radius:8px;text-align:center;"><div style="font-size:22px;font-weight:700;">${stats.comments}</div><div style="font-size:11px;color:#6b7280;text-transform:uppercase;letter-spacing:.06em;">comments</div></td>
-        </tr></table>` : ''}
-        <p style="margin:0;font-size:13px;color:#6b7280;">Management only — the last pages hold the private-concerns box. Anonymous by design: nothing in it can be traced to a person.</p>
-      </td></tr>
-    </table></td></tr></table></body></html>`;
-  const text = `Team Pulse — ${month} report${test ? ' (test)' : ''}\n\nThe ${month} pulse has closed. The full report is attached as a PDF.\n${stats ? `Responses: ${stats.responses}${part == null ? '' : ` (${part}% of the team)`} · Comments: ${stats.comments}\n` : ''}\nManagement only — the last pages hold the private-concerns box.`;
+  const subject = `Team Pulse: ${month} report${test ? ' (test)' : ''}`;
+  const filename = `Team Pulse ${month}.pdf`;
+  const h = headline;
+  const moodColor = (v) => (v <= 3 ? '#d6453d' : v <= 6 ? '#e0862f' : v <= 8 ? '#6aa63c' : '#2b8a3e');
+  const partColor = h ? (h.participation >= 70 ? '#2b8a3e' : h.participation >= 40 ? '#e0862f' : '#d6453d') : '#2563eb';
+  const tile = (value, label, color) => `<td width="33%" align="center" style="padding:14px 6px;background:#ffffff;border:1px solid #e6e9f2;border-top:3px solid ${color};border-radius:12px;">
+      <div style="font-family:-apple-system,'Helvetica Neue',Arial,sans-serif;font-size:26px;font-weight:700;line-height:1;color:${color};">${value}</div>
+      <div style="font-family:-apple-system,'Helvetica Neue',Arial,sans-serif;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#8a90a3;margin-top:6px;">${label}</div></td>`;
+  const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${subject}</title></head>
+<body style="margin:0;padding:0;background:#f4f8fd;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f8fd;"><tr><td align="center" style="padding:28px 14px;">
+<table role="presentation" width="520" cellpadding="0" cellspacing="0" style="max-width:520px;width:100%;">
+  <tr><td style="background:#10141f;border-radius:14px 14px 0 0;padding:26px 28px 22px;">
+    <div style="font-family:-apple-system,'Helvetica Neue',Arial,sans-serif;font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:#8a90a3;">K-Brands · Team Pulse</div>
+    <div style="font-family:-apple-system,'Helvetica Neue',Arial,sans-serif;font-size:28px;font-weight:700;color:#ffffff;margin-top:6px;letter-spacing:-.01em;">${month}</div>
+    <div style="font-family:-apple-system,'Helvetica Neue',Arial,sans-serif;font-size:14px;color:#c7cbd6;margin-top:4px;">How the team feels this month</div>
+  </td></tr>
+  <tr><td style="height:3px;background:#dc2626;"></td></tr>
+  <tr><td style="background:#ffffff;border:1px solid #e6e9f2;border-top:0;border-radius:0 0 14px 14px;padding:22px 28px 26px;">
+    ${test ? `<div style="font-family:-apple-system,'Helvetica Neue',Arial,sans-serif;font-size:12px;color:#7a4f00;background:#fff4e5;border:1px solid #f3c76b;border-radius:8px;padding:8px 12px;margin-bottom:16px;">Test send. The real one goes out by itself after each month closes.</div>` : ''}
+    ${h ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
+      ${tile(String(h.responses), 'responses', partColor)}<td width="10"></td>
+      ${tile(h.participation + '%', 'of the team', partColor)}<td width="10"></td>
+      ${h.visible && h.mood != null ? tile(h.mood.toFixed(1), 'mood out of 10', moodColor(h.mood)) : tile('n/a', 'mood', '#c3cad6')}
+    </tr></table>` : ''}
+    ${h && h.visible && h.strongest && h.weakest ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:14px;"><tr>
+      <td width="50%" style="padding:10px 12px;background:#f0fdf4;border-radius:10px;font-family:-apple-system,'Helvetica Neue',Arial,sans-serif;"><div style="font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:#4b5563;">Strongest</div><div style="font-size:13px;font-weight:700;color:#14532d;margin-top:2px;">${h.strongest.label}</div><div style="font-size:12px;color:#166534;">${h.strongest.v.toFixed(1)}/10</div></td>
+      <td width="10"></td>
+      <td width="50%" style="padding:10px 12px;background:#fef2f2;border-radius:10px;font-family:-apple-system,'Helvetica Neue',Arial,sans-serif;"><div style="font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:#4b5563;">Weakest</div><div style="font-size:13px;font-weight:700;color:#7f1d1d;margin-top:2px;">${h.weakest.label}</div><div style="font-size:12px;color:#991b1b;">${h.weakest.v.toFixed(1)}/10</div></td>
+    </tr></table>` : ''}
+    ${h && !h.visible ? `<p style="font-family:-apple-system,'Helvetica Neue',Arial,sans-serif;font-size:14px;line-height:1.6;color:#374151;margin:16px 0 0;">Not enough responses to show results this month. Scores and comments appear only once 5 people have answered, so no one can be singled out.</p>` : ''}
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:18px;"><tr><td style="padding:12px 14px;background:#eef3fd;border-radius:10px;font-family:-apple-system,'Helvetica Neue',Arial,sans-serif;font-size:14px;color:#1e3a8a;">
+      📎 <b>Full report attached (PDF)</b>: scores, blockers, motivation, every comment, and the private concerns for ${month}.
+    </td></tr></table>
+    <p style="font-family:-apple-system,'Helvetica Neue',Arial,sans-serif;font-size:11.5px;color:#8a90a3;margin:18px 0 0;">Management only. Anonymous by design: nothing in the report can be traced to a person.</p>
+  </td></tr>
+</table></td></tr></table></body></html>`;
+  const text = `Team Pulse: ${month} report${test ? ' (test)' : ''}\n\nHow the team feels this month.\n${h ? `Responses: ${h.responses} (${h.participation}% of the team)${h.visible && h.mood != null ? ` · Mood: ${h.mood.toFixed(1)}/10` : ''}\n` : ''}\nFull report attached (PDF). Management only. Anonymous by design.`;
   await deliver({
     from: fromAddress(), to: Array.isArray(to) ? to : [to], subject, html, text,
     attachments: [{ filename, content: pdf, contentType: 'application/pdf' }],

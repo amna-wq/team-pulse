@@ -11,9 +11,8 @@ import { fetchTeamEmails, teamSource, sageConfigured } from './src/team.js';
 import { queueSync as queueSheetSync, syncAll, flush, restoreFromSheet, ensureSpreadsheet, sheetUrl, MIRRORED_TABLES } from './src/sheets.js';
 import { queueLocalExport, writeLocalExport, dashboardHtml, EXPORT_DIR } from './src/localexport.js';
 import { shuffle, cycleAggregates } from './src/aggregates.js';
-import { renderReportPdf } from './src/report.js';
+import { renderReportPdf, monthHeadline, latestCycle } from './src/report.js';
 import { sendReport } from './src/mailer.js';
-import { monthStats } from './src/monthly.js';
 
 // Every write goes to both homes: the Google Sheet (shareable, durable) and
 // the folder on this Mac (works with or without Google connected).
@@ -699,9 +698,8 @@ function effectiveClose(cycle) {
   return closes;
 }
 
-function latestCycleWithResponses() {
-  return db.prepare('SELECT cycle FROM responses ORDER BY cycle DESC LIMIT 1').get()?.cycle || windowState().cycle;
-}
+const latestCycleWithResponses = () => latestCycle() || windowState().cycle;
+const validCycle = (s) => /^\d{4}-(0[1-9]|1[0-2])$/.test(String(s || ''));
 
 let reportBusy = false;
 async function reportTick(now = new Date()) {
@@ -724,8 +722,8 @@ async function reportTick(now = new Date()) {
       queueSync('report_log');
       await flush();
       try {
-        const pdf = await renderReportPdf({ minResponses: MIN_RESPONSES_TO_SHOW });
-        await sendReport({ to: REPORT_EMAILS, cycle, pdf, stats: monthStats(cycle) });
+        const pdf = await renderReportPdf({ cycle, minResponses: MIN_RESPONSES_TO_SHOW });
+        await sendReport({ to: REPORT_EMAILS, cycle, pdf, headline: monthHeadline(cycle, MIN_RESPONSES_TO_SHOW) });
         console.log(`[report] ${cycle}: sent to ${REPORT_EMAILS.length} recipient(s), ${pdf.length} bytes`);
         return { sent: cycle, to: REPORT_EMAILS.length };
       } catch (e) {
@@ -758,21 +756,24 @@ app.post('/api/admin/report/send-test', requireAdmin, async (req, res) => {
   const to = String(req.body?.to || REPORT_EMAILS[0] || '').trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) return res.status(400).json({ error: 'Enter a valid email.' });
   if (!mailConfigured()) return res.status(400).json({ error: 'Email is not connected.' });
+  const cycle = req.body?.cycle ? String(req.body.cycle) : latestCycleWithResponses();
+  if (!validCycle(cycle)) return res.status(400).json({ error: 'cycle must look like 2026-11.' });
   try {
-    const cycle = latestCycleWithResponses();
-    const pdf = await renderReportPdf({ minResponses: MIN_RESPONSES_TO_SHOW });
-    await sendReport({ to: [to], cycle, pdf, stats: monthStats(cycle), test: true });
+    const pdf = await renderReportPdf({ cycle, minResponses: MIN_RESPONSES_TO_SHOW });
+    await sendReport({ to: [to], cycle, pdf, headline: monthHeadline(cycle, MIN_RESPONSES_TO_SHOW), test: true });
     res.json({ ok: true, to, cycle, bytes: pdf.length });
   } catch (e) {
     res.status(400).json({ error: e.message });
   }
 });
 
-// Admin: the same PDF, straight to the browser.
+// Admin: the same PDF, straight to the browser (?cycle=2026-11, default latest).
 app.get('/api/admin/report.pdf', requireAdmin, async (req, res) => {
+  const cycle = req.query.cycle ? String(req.query.cycle) : latestCycleWithResponses();
+  if (!validCycle(cycle)) return res.status(400).json({ error: 'cycle must look like 2026-11.' });
   try {
-    const pdf = await renderReportPdf({ minResponses: MIN_RESPONSES_TO_SHOW });
-    res.type('application/pdf').setHeader('Content-Disposition', 'inline; filename="team-pulse-report.pdf"').send(pdf);
+    const pdf = await renderReportPdf({ cycle, minResponses: MIN_RESPONSES_TO_SHOW });
+    res.type('application/pdf').setHeader('Content-Disposition', `inline; filename="team-pulse-${cycle}.pdf"`).send(pdf);
   } catch (e) {
     res.status(400).json({ error: e.message });
   }

@@ -69,6 +69,54 @@ Cloud Scheduler `team-pulse-report`: `30 9 * * *` Asia/Karachi, ENABLED, next ru
   Hira would need a manual send-test for November; December onwards is automatic.
 - Chromium memory headroom on Cloud Run observed only for a 20-page report.
 
+## Revision 2 (same day): one month per report, minimal email, no padding, no long dashes
+
+Amna's review of the first test send: "send the report of that month not all month
+report ... nov survey only; make email really cool html based minimal; make report
+good, fix the extra spaces, don't add long dashes."
+
+Changes on top of `e958592`:
+
+- `src/report.js` rewritten as a single-month report: `buildReportHtml({cycle, minResponses})`,
+  `renderReportPdf({cycle, ...})`, `latestCycle()`, `monthHeadline(cycle, min)` (the numbers
+  the email shows, computed the same way as the PDF). Compact header band on page 1
+  instead of a cover page; no forced page breaks anywhere (the private-concerns appendix
+  flows after the last section with `page-break-inside: avoid` on its heading). Scores
+  carry the change vs the previous month (only when that month is above the floor).
+  Noise entries ("no", ".", "n/a") are dropped from comments, write-ins and concerns.
+  Plain punctuation only (no em/en dashes in source or generated markup).
+- `src/mailer.js` `sendReport({to, cycle, pdf, headline, test})`: minimal table-based HTML
+  (navy header with the month, three tiles: responses / % of the team / mood out of 10,
+  strongest + weakest cards, "Full report attached" box); subject `Team Pulse: November
+  2026 report`; attachment `Team Pulse November 2026.pdf` (ASCII name; the reviewer
+  flagged the earlier em dash in the filename).
+- `server.js`: `reportTick` renders and emails only the closed month it is claiming;
+  `POST /api/admin/report/send-test {to, cycle}` and `GET /api/admin/report.pdf?cycle=`
+  accept a month (validated `YYYY-MM`, default = latest month with responses).
+- `.env.example` + `README.md`: `REPORT_EMAILS`, `CHROMIUM_PATH`, `/api/cron/report` documented
+  (reviewer finding: zero mentions before).
+
+Local verification (Mac, sample DB with 2026-04..08; prod data is not on the Mac):
+```
+node --check server.js src/report.js src/mailer.js            -> SYNTAX_OK
+grep -n "—|–" src/report.js src/mailer.js (report/email code)  -> none in the new code
+render 2026-08: pages 3 | page chars 1349 / 1391 / 635 (no near-empty page; was 4 pages with a 20% page 3 before the appendix break was removed)
+render 2026-11 on the Mac: no responses locally -> short "No responses were recorded" page (expected here)
+comment count 2026-08: db non-empty open_text 8 | cycleAggregates 8 | shown 7 (one noise entry dropped) | distinct 7
+long dashes in generated HTML for 2026-08: 2, both inside respondents' own text (never rewritten)
+```
+
+Production acceptance, revision 2 (2026-12-11 22:15 PKT, build `4838a740`, revision `be-your-best-00024-848`):
+```
+1) POST /api/admin/login                                  -> 200
+2) POST /api/admin/report/send-test {to: amna@, cycle: 2026-11} -> {"ok":true,"to":"amna@k-brands.com","cycle":"2026-11","bytes":108175}
+3) GET  /api/admin/report.pdf?cycle=2026-11               -> HTTP 200 | 108255 bytes | application/pdf | 4 pages
+   page chars 1371 / 2617 / 972 / 364 | long dashes per page: 0 0 0 0
+4) GET  /api/admin/report.pdf?cycle=nov                   -> 400 (validation)
+5) POST /api/cron/report (secret)                         -> {"ok":true,"skipped":"nothing due"}  (2026-11 already claimed; nothing resent)
+```
+Page 4 held one spilled private concern; quote density tightened afterwards (see below).
+
 ## Rollback
 
 Scheduler: `gcloud scheduler jobs pause team-pulse-report`. Code: revert PR; the
