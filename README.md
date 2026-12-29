@@ -139,6 +139,17 @@ Any Node 24 host works the same way: `ADMIN_PASSWORD=... node server.js`.
 See [.env.example](.env.example). `ADMIN_PASSWORD` is required (the server
 refuses to start without it outside demo mode).
 
+### Monthly management report
+
+Once a month's window has closed, the report for that month (scores with the
+change against the previous month, blockers, motivation, every comment, and
+the private concerns) is rendered to PDF and emailed to `REPORT_EMAILS`. Each
+month is sent once; `report_log` records it. On Cloud Run add a second Cloud
+Scheduler job that POSTs daily to `/api/cron/report` with `X-Cron-Secret`.
+From the admin dashboard: `GET /api/admin/report.pdf?cycle=2026-11` shows the
+PDF, `POST /api/admin/report/send-test {"to": ..., "cycle": ...}` sends a test
+copy. PDFs are rendered by Chromium (`CHROMIUM_PATH`).
+
 ## Email invites (automatic monthly sending)
 
 Save the team's emails once in the admin dashboard ("📮 Email invites"). Then:
